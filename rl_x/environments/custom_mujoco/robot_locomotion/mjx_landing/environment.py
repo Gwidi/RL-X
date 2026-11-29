@@ -29,6 +29,7 @@ FAILURES = ('motor_hard_limit', 'base_crash', 'disallowed_contact', 'calf_force'
             'body_acceleration', 'base_height', 'unresolved')
 # Categories of the V22 mixture: vertical, 0-2, 2-3.5, 3.5-5 m/s.
 HEIGHTS = (.5, .75, 1., 1.25)
+EXTRA_HEIGHTS = (1.5, 1.75, 2., 2.25, 2.5)  # added to the training heights up to mjx.max_height
 GROUP_EDGES = (.1, .5, .8)
 GROUP_LOW, GROUP_HIGH = (0., 0., 2., 3.5), (0., 2., 3.5, 5.)
 
@@ -49,14 +50,23 @@ def symmetric_pose(pose, front_hip=None):
     return pose
 
 
-def speed_mixture(max_speed):
+def speed_mixture(max_speed, fast_share=.2):
     """(edges, low, high) of the speed groups. 5 m/s is the V22 mixture: 10% vertical, 40/30/20% up to 5 m/s.
     Above 5 m/s a fifth group takes 20% of the episodes: 10% vertical, 30/25/15/20%."""
     if max_speed == 5.:
+        if fast_share != .2:
+            raise ValueError('mjx.fast_share needs max_speed above 5 m/s')
         return GROUP_EDGES, GROUP_LOW, GROUP_HIGH
     if max_speed < 5.:
         raise ValueError('mjx.max_speed must be at least 5 m/s')
-    return (.1, .4, .65, .8), (0., 0., 2., 3.5, 5.), (0., 2., 3.5, 5., float(max_speed))
+    low, high = (0., 0., 2., 3.5, 5.), (0., 2., 3.5, 5., float(max_speed))
+    if fast_share == .2:
+        return (.1, .4, .65, .8), low, high
+    if not 0. < fast_share < .9:
+        raise ValueError('mjx.fast_share must be between 0 and 0.9')
+    # Vertical stays at 10%; the three groups up to 5 m/s share the rest in their 30/25/15 proportions.
+    scale = (.9 - fast_share) / .7
+    return (.1, .1 + .3 * scale, .1 + .55 * scale, 1. - fast_share), low, high
 
 
 @struct.dataclass
@@ -121,7 +131,11 @@ class LandingMjxEnv:
         self.posture_reward = float(env_config['mjx']['posture_reward'])
         self.success_at_end = bool(env_config['mjx']['success_at_end'])
         self.end_roll_limit = float(np.deg2rad(env_config['mjx']['end_roll_limit_deg']))
-        self.speed_groups = speed_mixture(float(env_config['mjx']['max_speed']))
+        self.speed_groups = speed_mixture(float(env_config['mjx']['max_speed']), float(env_config['mjx']['fast_share']))
+        self.max_height = float(env_config['mjx']['max_height'])
+        self.heights = HEIGHTS + tuple(h for h in EXTRA_HEIGHTS if h <= self.max_height)
+        if self.max_height != self.heights[-1]:
+            raise ValueError(f'mjx.max_height must be 1.25 or one of {EXTRA_HEIGHTS}')
         self.braking_reference = env_config['mjx']['braking_reference']
         if self.braking_reference not in ('track', 'upper', 'off'):
             raise ValueError('mjx.braking_reference must be track, upper or off')
@@ -408,10 +422,16 @@ class LandingMjxEnv:
         return self.nominal + fraction * (jnp.asarray(STAND_POSE, jnp.float32) - self.nominal)
 
     @highest_precision
-    def sample_pool(self, key, size, scale=1., pose_scale=1.):
-        """RealDriveMix conditions (extended by mjx.max_speed) followed by the launch fixture."""
+    def sample_pool(self, key, size, scale=1., pose_scale=1., height_scale=1.):
+        """RealDriveMix conditions (extended by mjx.max_speed and mjx.max_height) followed by the launch fixture.
+        height_scale 0..1 raises the highest sampled height from 1.25 m to mjx.max_height, level by level."""
         keys = jax.random.split(key, 5)
-        height = jnp.asarray(HEIGHTS)[jax.random.randint(keys[0], (size,), 0, len(HEIGHTS))]
+        heights = jnp.asarray(self.heights)
+        count = len(HEIGHTS)
+        if len(self.heights) > count:  # uniform over the levels reached so far
+            limit = HEIGHTS[-1] + (self.max_height - HEIGHTS[-1]) * height_scale
+            count = (heights <= limit + 1e-4).sum()
+        height = heights[jax.random.randint(keys[0], (size,), 0, count)]
         edges, lows, highs = (jnp.asarray(x) for x in self.speed_groups)
         group = jnp.searchsorted(edges, jax.random.uniform(keys[1], (size,)), side='right')
         low, high = lows[group], highs[group]

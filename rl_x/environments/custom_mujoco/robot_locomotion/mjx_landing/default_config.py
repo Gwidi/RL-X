@@ -28,6 +28,12 @@ def get_config(environment_name):
         braking_reference='track',
         # Highest release speed of the training mixture, m/s. 5 is the V22 mixture; above it a 5..max_speed group is added.
         max_speed=5.,
+        # Highest release (base) height of the training mixture, m: 1.25 is the V22 mixture; 1.5, 1.75, 2, 2.25 or 2.5 add
+        # those levels, all sampled uniformly. They appear one by one over height_ramp_steps of this run (0: from the start).
+        max_height=1.25,
+        height_ramp_steps=0,
+        # Share of the episodes in the 5..max_speed group (needs max_speed > 5); vertical stays 10%.
+        fast_share=.2,
         # Multiplier of the loaded-slip penalty (the CPU config keeps its weight, so checkpoints stay compatible).
         # 0 removes the penalty; loaded_slip_integral is still measured and logged.
         slip_penalty_scale=1.,

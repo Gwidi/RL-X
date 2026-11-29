@@ -14,6 +14,8 @@ LANDING_V22_POSTURE_REWARD (mjx.posture_reward),
 LANDING_V22_SUCCESS_AT_END=1, LANDING_V22_END_ROLL_DEG (mjx.success_at_end, mjx.end_roll_limit_deg), LANDING_V22_GAMMA,
 LANDING_V22_FLIGHT_HIP_RATE (mjx.flight_hip_rate_penalty), LANDING_V22_RELEASE_RAMP_STEPS (disturbance ramp, default 20M).
 LANDING_V22_MAX_SPEED above 5 extends the training mixture and the evaluation grid.
+LANDING_V22_MAX_HEIGHT above 1.25 adds release heights (training mixture and evaluation grid), reached over
+LANDING_V22_HEIGHT_RAMP_STEPS; LANDING_V22_FAST_SHARE sets the share of 5..max speed episodes (default 0.2).
 LANDING_V22_SYMMETRIC_POSE=1 mirrors the right legs to the left in the nominal pose (soft arm or any other);
 LANDING_V22_FRONT_HIP then sets the right front hip, rad (default 0.2687, the home value).
 LANDING_V22_RELEASE_TILT_DEG / _RELEASE_RATE_DPS: soft arm with an imperfect release, as in the disturbed arm.
@@ -180,6 +182,18 @@ def mjx_profile(arm, parent=''):
         evaluation['velocity_grid'] = ','.join(f'{v:g}' for v in grid)
         evaluation['selection_speed_max'] = 5.  # best is chosen on the old range plus 3-5 m/s; faster cells are reported only
         origin += f'; release speed extended to {max_speed:g} m/s (20% of episodes in 5-{max_speed:g})'
+    fast_share = float(os.environ.get('LANDING_V22_FAST_SHARE') or .2)
+    if fast_share != .2:
+        profile['environment'].setdefault('mjx', {})['fast_share'] = fast_share
+        origin += f'; {100 * fast_share:g}% of episodes above 5 m/s'
+    max_height = float(os.environ.get('LANDING_V22_MAX_HEIGHT') or 1.25)
+    if max_height != 1.25:
+        from rl_x.environments.custom_mujoco.robot_locomotion.mjx_landing.environment import EXTRA_HEIGHTS
+        ramp = int(os.environ.get('LANDING_V22_HEIGHT_RAMP_STEPS') or 0)
+        profile['environment'].setdefault('mjx', {}).update(max_height=max_height, height_ramp_steps=ramp)
+        evaluation = profile['environment']['landing_evaluation']
+        evaluation['heights'] = ','.join([evaluation['heights'], *(f'{h:g}' for h in EXTRA_HEIGHTS if h <= max_height)])
+        origin += f'; release height up to {max_height:g} m, new levels reached over {ramp:,} steps'
     for variable, key in (('CONSTRAINTS_PER_ENV', 'constraints_per_env'), ('CONTACTS_PER_ENV', 'contacts_per_env')):
         value = os.environ.get(f'LANDING_V22_{variable}')  # MJX buffer sizes; an overflow stops the run
         if value:
