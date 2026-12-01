@@ -62,5 +62,19 @@ def get_config(environment_name):
         success_at_end=False,
         # With success_at_end: also fail if the final side roll exceeds this, deg. 0 disables it (pitch is not limited).
         end_roll_limit_deg=0.,
+        # Weight of the PPO mirror loss: mean over the batch of ||mean(o) - M_a mean(M_o o)||^2, so that the policy treats left
+        # and right alike. Needs symmetric_pose. 0 disables it.
+        symmetry_coef=0.,
+        # both: both sides are pulled towards each other. right_from_left: only releases moving right (estimated sideways
+        # speed above 1 m/s) are trained, towards the mirrored action of the policy on the mirrored (left-moving) state, which
+        # is held constant: the stronger left side teaches the right one.
+        symmetry_mode='both',
+        # Penalty per step from the first touchdown for a side roll beyond attitude_roll_deg or a pitch beyond
+        # attitude_nose_down_deg nose-down: -min(cap, coefficient * (excess roll^2 + excess nose-down^2)), excess in rad.
+        # Nose-up is free: successful landings sit nose-up. 0 disables it.
+        attitude_penalty=0.,
+        attitude_roll_deg=40.,
+        attitude_nose_down_deg=5.,
+        attitude_penalty_cap=.5,
     )
     return config

@@ -17,7 +17,8 @@ from rl_x.algorithms.ppo.flax.ppo import PPO as FlaxPPO
 from rl_x.algorithms.ppo.flax_mjx_landing.general_properties import GeneralProperties
 from rl_x.environments.custom_mujoco.robot_locomotion.mjx_landing.contacts import solver_limit_worlds
 from rl_x.environments.custom_mujoco.robot_locomotion.mjx_landing.default_config import CPU_ENVIRONMENT
-from rl_x.environments.custom_mujoco.robot_locomotion.mjx_landing.environment import FAILURES
+from rl_x.environments.custom_mujoco.robot_locomotion.mjx_landing.environment import (FAILURES, MIRROR_ACTION_PERM,
+                                                                                   MIRROR_ACTION_SIGN)
 from rl_x.environments.custom_mujoco.robot_locomotion.mjx_landing.evaluation import LandingGrid
 
 rlx_logger = logging.getLogger("rl_x")
@@ -48,6 +49,8 @@ class PPO(FlaxPPO):
         self.disturbance_ramp_steps = config.environment.mjx.release_disturbance.ramp_steps
         self.pose_ramp_steps = config.environment.mjx.release_pose.ramp_steps
         self.height_ramp_steps = config.environment.mjx.height_ramp_steps
+        self.symmetry_coef = float(config.environment.mjx.symmetry_coef)
+        self.symmetry_mode = config.environment.mjx.symmetry_mode
         self.pool_size = config.environment.mjx.reset_pool_size
         if self.pool_size < self.nr_envs:
             raise ValueError("mjx.reset_pool_size must be at least nr_envs")
@@ -72,6 +75,10 @@ class PPO(FlaxPPO):
 
     def train(self):
         env = self.train_env
+        if self.symmetry_coef:
+            mirror_perm, mirror_sign = (jnp.asarray(x) for x in env.observation_mirror())
+            action_perm = jnp.asarray(MIRROR_ACTION_PERM)
+            action_sign = jnp.asarray(MIRROR_ACTION_SIGN, jnp.float32)
 
         @jax.jit
         def sample_pool(key, scale, pose_scale, height_scale):
@@ -149,7 +156,18 @@ class PPO(FlaxPPO):
                     "loss/policy_gradient_loss": pg_loss, "loss/critic_loss": critic_loss, "loss/entropy_loss": entropy_loss,
                     "policy_ratio/approx_kl": ((ratio - 1) - logratio).mean(),
                     "policy_ratio/clip_fraction": (jnp.abs(ratio - 1) > self.clip_range).astype(jnp.float32).mean()}
-                return pg_loss - self.entropy_coef * entropy_loss + self.critic_coef * critic_loss, metrics
+                loss = pg_loss - self.entropy_coef * entropy_loss + self.critic_coef * critic_loss
+                if self.symmetry_coef:
+                    mirrored = self.policy.apply(policy_params, state_b[..., mirror_perm] * mirror_sign)[0]
+                    mirrored = mirrored[..., action_perm] * action_sign
+                    if self.symmetry_mode == 'right_from_left':
+                        error = ((output[0] - jax.lax.stop_gradient(mirrored)) ** 2).sum(-1)
+                        symmetry = (error * env.right_moving(state_b)).mean()
+                    else:
+                        symmetry = ((output[0] - mirrored) ** 2).sum(-1).mean()
+                    loss += self.symmetry_coef * symmetry
+                    metrics["loss/symmetry_loss"] = symmetry
+                return loss, metrics
 
             flat = lambda x: x.reshape((self.batch_size,) + x.shape[2:])
             batch = tuple(flat(x) for x in (states, actions, log_probs, returns, advantages))

@@ -11,6 +11,7 @@ LANDING_V22_CONSTRAINTS_PER_ENV, LANDING_V22_CONTACTS_PER_ENV (MJX buffers),
 LANDING_V22_RANDOM_MASS_KG, RANDOM_COM_M, TORQUE_MIN_NM, TORQUE_MAX_NM, RANDOM_PD, FRICTION_MIN, FRICTION_MAX
 (mjx.randomization),
 LANDING_V22_POSTURE_REWARD (mjx.posture_reward),
+LANDING_V22_SYMMETRY_COEF (mjx.symmetry_coef), LANDING_V22_ATTITUDE_PENALTY (mjx.attitude_penalty),
 LANDING_V22_SUCCESS_AT_END=1, LANDING_V22_END_ROLL_DEG (mjx.success_at_end, mjx.end_roll_limit_deg), LANDING_V22_GAMMA,
 LANDING_V22_FLIGHT_HIP_RATE (mjx.flight_hip_rate_penalty), LANDING_V22_RELEASE_RAMP_STEPS (disturbance ramp, default 20M).
 LANDING_V22_MAX_SPEED above 5 extends the training mixture and the evaluation grid.
@@ -208,6 +209,16 @@ def mjx_profile(arm, parent=''):
     if randomization:
         profile['environment'].setdefault('mjx', {})['randomization'] = randomization
         origin += '; domain randomization per episode ' + ', '.join(f'{k}={v:g}' for k, v in randomization.items())
+    symmetry = float(os.environ.get('LANDING_V22_SYMMETRY_COEF') or 0.)
+    if symmetry:
+        mode = os.environ.get('LANDING_V22_SYMMETRY_MODE') or 'both'
+        profile['environment'].setdefault('mjx', {}).update(symmetry_coef=symmetry, symmetry_mode=mode)
+        origin += f'; PPO mirror (left-right symmetry, {mode}) loss with weight {symmetry:g}'
+    attitude = float(os.environ.get('LANDING_V22_ATTITUDE_PENALTY') or 0.)
+    if attitude:
+        profile['environment'].setdefault('mjx', {})['attitude_penalty'] = attitude
+        origin += (f'; penalty {attitude:g} x squared excess of side roll (beyond 40 deg) and nose-down pitch (beyond 5 deg) '
+                   'after touchdown, at most 0.5 per step')
     posture = float(os.environ.get('LANDING_V22_POSTURE_REWARD') or 0.)
     if posture:
         profile['environment'].setdefault('mjx', {})['posture_reward'] = posture

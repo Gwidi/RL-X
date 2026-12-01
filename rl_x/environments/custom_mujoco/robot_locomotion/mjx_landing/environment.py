@@ -38,6 +38,9 @@ GROUP_LOW, GROUP_HIGH = (0., 0., 2., 3.5), (0., 2., 3.5, 5.)
 # mismatch; at 0.2 rad both terms were flat zero there (1 reward unit per episode out of 55 possible).
 POSTURE_LEAN, POSTURE_MISMATCH = .5, .4
 HIP_ACTUATORS = (1, 4, 7, 10)  # RL, RR, FR, FL hip in the (spine, legs) actuator order
+# Left-right mirror of the actuator order: the spine pitches (unchanged), the leg joints swap sides and change sign.
+MIRROR_ACTION_PERM = (0, 4, 5, 6, 1, 2, 3, 10, 11, 12, 7, 8, 9)
+MIRROR_ACTION_SIGN = (1.,) + (-1.,) * 12
 
 
 def symmetric_pose(pose, front_hip=None):
@@ -131,6 +134,15 @@ class LandingMjxEnv:
         self.posture_reward = float(env_config['mjx']['posture_reward'])
         self.success_at_end = bool(env_config['mjx']['success_at_end'])
         self.end_roll_limit = float(np.deg2rad(env_config['mjx']['end_roll_limit_deg']))
+        self.symmetry_coef = float(env_config['mjx']['symmetry_coef'])
+        if self.symmetry_coef and not env_config['mjx']['symmetric_pose']:
+            raise ValueError('mjx.symmetry_coef needs mjx.symmetric_pose')
+        self.symmetry_mode = env_config['mjx']['symmetry_mode']
+        if self.symmetry_mode not in ('both', 'right_from_left'):
+            raise ValueError('mjx.symmetry_mode must be both or right_from_left')
+        self.attitude_penalty, self.attitude_cap = (float(env_config['mjx'][k]) for k in ('attitude_penalty', 'attitude_penalty_cap'))
+        self.attitude_roll, self.attitude_nose_down = (float(np.deg2rad(env_config['mjx'][k]))
+                                                       for k in ('attitude_roll_deg', 'attitude_nose_down_deg'))
         self.speed_groups = speed_mixture(float(env_config['mjx']['max_speed']), float(env_config['mjx']['fast_share']))
         self.max_height = float(env_config['mjx']['max_height'])
         self.heights = HEIGHTS + tuple(h for h in EXTRA_HEIGHTS if h <= self.max_height)
@@ -261,6 +273,33 @@ class LandingMjxEnv:
         self.stability_steps = steps(self.reward.success_stability_time)
         self.launch_low = steps(self.sensor.contract['launch_min_s'])
         self.launch_high = steps(self.sensor.contract['launch_max_s'])
+
+    def observation_mirror(self):
+        """(perm, sign) over the full observation: mirrored = observation[..., perm] * sign. Left becomes right."""
+        n = self.single_observation_space.shape[0]
+        perm, sign = np.arange(n), np.ones(n, np.float32)
+        index = lambda name: np.asarray(getattr(self.index, name)).ravel()
+        for name in ('joint_positions_obs_idx', 'joint_velocities_obs_idx', 'joint_previous_actions_obs_idx'):
+            i = index(name)
+            perm[i], sign[i] = i[list(MIRROR_ACTION_PERM)], MIRROR_ACTION_SIGN
+        for name in ('feet_ground_contact_obs_idx', 'feet_time_on_ground_obs_idx', 'feet_time_in_air_obs_idx'):
+            i = index(name)
+            perm[i] = i[[1, 0, 3, 2]]  # RL, RR, FR, FL
+        polar, axial = [1., -1., 1.], [-1., 1., -1.]  # vectors, rotation rates
+        for name, value in (('imu_linear_vel_obs_idx', polar), ('imu_angular_vel_obs_idx', axial), ('gravity_vector_obs_idx', polar),
+                            ('imu_linear_acceleration_obs_idx', polar), ('goal_velocities_obs_idx', [1., -1., -1.])):
+            sign[index(name)] = value
+        sign[index('imu_history_obs_idx').reshape(-1, 6)] = polar + axial  # acceleration, gyro per step
+        sign[index('policy_inertial_obs_idx')] = [1., -1.]  # velocity change: forward, left
+        policy = np.asarray(self.policy_observation_indices)
+        if not np.isin(perm[policy], policy).all():
+            raise ValueError('The mirrored policy observation leaves the policy observation')
+        return perm, sign
+
+    def right_moving(self, observation):
+        """Releases whose estimated velocity change since release points right by more than 1 m/s (policy_inertial: forward, left)."""
+        left = observation[..., int(np.asarray(self.index.policy_inertial_obs_idx).ravel()[1])]
+        return left * self.sensor.contract['delta_v_scale_mps'] < -1.
 
     def data_template(self, nr_worlds):
         if nr_worlds not in self._data_templates:
@@ -572,7 +611,7 @@ class LandingMjxEnv:
         return twist[:, 3:] + jnp.cross(twist[:, :3], offset)
 
     REWARDS = ('alive', 'braking_tracking', 'loaded_slip', 'collision', 'body_acceleration', 'body_support',
-               'landing_event', 'posture', 'flight_hip_rate', 'total')
+               'landing_event', 'posture', 'attitude', 'flight_hip_rate', 'total')
 
     def _reward(self, task, data, totals):
         r, b = self.reward, self.braking
@@ -652,9 +691,17 @@ class LandingMjxEnv:
         posture = jnp.where(touched & (elapsed_steps * self.dt >= .3), self.posture_reward * .5 * (
             jnp.exp(-(lean / POSTURE_LEAN) ** 2) + jnp.exp(-(mismatch ** 2).mean(-1) / POSTURE_MISMATCH ** 2)), 0.)
 
+        # Side roll and nose-down pitch beyond their free ranges, from the first contact on.
+        roll = jnp.arctan2(2 * (quat[:, 0] * quat[:, 1] + quat[:, 2] * quat[:, 3]),
+                           1 - 2 * (quat[:, 1] ** 2 + quat[:, 2] ** 2))
+        nose_down = jnp.arcsin(jnp.clip(2 * (quat[:, 0] * quat[:, 2] - quat[:, 3] * quat[:, 1]), -1., 1.))
+        excess = (jnp.maximum(jnp.abs(roll) - self.attitude_roll, 0.) ** 2
+                  + jnp.maximum(nose_down - self.attitude_nose_down, 0.) ** 2)
+        attitude = jnp.where(touched, -jnp.minimum(self.attitude_penalty * excess, self.attitude_cap), 0.)
+
         terms = dict(alive=jnp.full_like(event, r.alive_coeff), braking_tracking=tracking, loaded_slip=-slip_cost,
                      collision=collision * 1., body_acceleration=totals['body_acceleration'], body_support=support,
-                     landing_event=event, posture=posture)
+                     landing_event=event, posture=posture, attitude=attitude)
         terms['total'] = jnp.nan_to_num(sum(terms.values()), nan=0., posinf=0., neginf=0.)
         task = {**task, 'touched': touched, 'touch_step': touch_step, 'stable': stable, 'hard_limit': hard_limit,
                 'slip_load': jnp.where(touched[:, None], filtered, task['slip_load']),
