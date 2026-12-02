@@ -5,7 +5,7 @@ LANDING_V22_ARM=warm continues V19 latest (LANDING_V22_CHECKPOINT); the default
 (60,030,976 steps) with a learning rate that decays to zero. Only the rollout shape differs from the CPU
 runs: 1024 environments x 128 steps instead of 64 x 2048, the same 131,072 batch.
 Optional PPO overrides, any arm: LANDING_V22_NR_ENVS (batch = nr_envs x 128), LANDING_V22_MINIBATCH (must divide the
-batch), LANDING_V22_ENTROPY_COEF, LANDING_V22_MIN_STD (floor on the learned std), LANDING_V22_LEARNING_RATE.
+batch), LANDING_V22_ENTROPY_COEF, LANDING_V22_MIN_STD (floor on the learned std), LANDING_V22_LEARNING_RATE, LANDING_V22_HIDDEN_UNITS (width of both networks, default 256; only from scratch).
 LANDING_V22_FRESH=1 (soft arm from scratch), LANDING_V22_TOTAL_STEPS,
 LANDING_V22_CONSTRAINTS_PER_ENV, LANDING_V22_CONTACTS_PER_ENV (MJX buffers),
 LANDING_V22_RANDOM_MASS_KG, RANDOM_COM_M, TORQUE_MIN_NM, TORQUE_MAX_NM, RANDOM_PD, FRICTION_MIN, FRICTION_MAX
@@ -116,7 +116,8 @@ def mjx_profile(arm, parent=''):
                                 final_learning_rate={'continue': 0., 'disturbed': 1e-5, 'standing': 1e-5, 'soft': 1e-5}.get(arm, -1.))
     ppo = {}
     for variable, key, cast in (('MINIBATCH', 'minibatch_size', int), ('ENTROPY_COEF', 'entropy_coef', float),
-                                ('MIN_STD', 'min_std', float), ('LEARNING_RATE', 'learning_rate', float), ('GAMMA', 'gamma', float)):
+                                ('MIN_STD', 'min_std', float), ('LEARNING_RATE', 'learning_rate', float), ('GAMMA', 'gamma', float),
+                                ('HIDDEN_UNITS', 'nr_hidden_units', int)):
         value = os.environ.get(f'LANDING_V22_{variable}')
         if value:
             ppo[key] = cast(value)
