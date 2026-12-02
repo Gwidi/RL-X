@@ -34,6 +34,8 @@ def get_config(environment_name):
         height_ramp_steps=0,
         # Share of the episodes in the 5..max_speed group (needs max_speed > 5); vertical stays 10%.
         fast_share=.2,
+        forward_share=0.,  # extra share of episodes with the release direction within +-forward_half_deg of forward
+        forward_half_deg=20.,
         # Multiplier of the loaded-slip penalty (the CPU config keeps its weight, so checkpoints stay compatible).
         # 0 removes the penalty; loaded_slip_integral is still measured and logged.
         slip_penalty_scale=1.,

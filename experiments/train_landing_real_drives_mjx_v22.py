@@ -5,7 +5,7 @@ LANDING_V22_ARM=warm continues V19 latest (LANDING_V22_CHECKPOINT); the default
 (60,030,976 steps) with a learning rate that decays to zero. Only the rollout shape differs from the CPU
 runs: 1024 environments x 128 steps instead of 64 x 2048, the same 131,072 batch.
 Optional PPO overrides, any arm: LANDING_V22_NR_ENVS (batch = nr_envs x 128), LANDING_V22_MINIBATCH (must divide the
-batch), LANDING_V22_ENTROPY_COEF, LANDING_V22_MIN_STD (floor on the learned std), LANDING_V22_LEARNING_RATE, LANDING_V22_HIDDEN_UNITS (width of both networks, default 256; only from scratch).
+batch), LANDING_V22_ENTROPY_COEF, LANDING_V22_MIN_STD (floor on the learned std), LANDING_V22_LEARNING_RATE, LANDING_V22_FORWARD_SHARE and LANDING_V22_FORWARD_HALF_DEG (extra episodes released within +-half of forward), LANDING_V22_HIDDEN_UNITS (width of both networks, default 256; only from scratch).
 LANDING_V22_FRESH=1 (soft arm from scratch), LANDING_V22_TOTAL_STEPS,
 LANDING_V22_CONSTRAINTS_PER_ENV, LANDING_V22_CONTACTS_PER_ENV (MJX buffers),
 LANDING_V22_RANDOM_MASS_KG, RANDOM_COM_M, TORQUE_MIN_NM, TORQUE_MAX_NM, RANDOM_PD, FRICTION_MIN, FRICTION_MAX
@@ -188,6 +188,11 @@ def mjx_profile(arm, parent=''):
     if fast_share != .2:
         profile['environment'].setdefault('mjx', {})['fast_share'] = fast_share
         origin += f'; {100 * fast_share:g}% of episodes above 5 m/s'
+    forward_share = float(os.environ.get('LANDING_V22_FORWARD_SHARE') or 0.)
+    if forward_share:
+        half = float(os.environ.get('LANDING_V22_FORWARD_HALF_DEG') or 20.)
+        profile['environment'].setdefault('mjx', {}).update(forward_share=forward_share, forward_half_deg=half)
+        origin += f'; extra {100 * forward_share:g}% of episodes released within +-{half:g} deg of forward'
     max_height = float(os.environ.get('LANDING_V22_MAX_HEIGHT') or 1.25)
     if max_height != 1.25:
         from rl_x.environments.custom_mujoco.robot_locomotion.mjx_landing.environment import EXTRA_HEIGHTS

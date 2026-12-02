@@ -143,6 +143,10 @@ class LandingMjxEnv:
         self.attitude_penalty, self.attitude_cap = (float(env_config['mjx'][k]) for k in ('attitude_penalty', 'attitude_penalty_cap'))
         self.attitude_roll, self.attitude_nose_down = (float(np.deg2rad(env_config['mjx'][k]))
                                                        for k in ('attitude_roll_deg', 'attitude_nose_down_deg'))
+        self.forward_share = float(env_config['mjx'].get('forward_share', 0.))
+        self.forward_half_deg = float(env_config['mjx'].get('forward_half_deg', 20.))
+        if not 0. <= self.forward_share < 1. or not 0. < self.forward_half_deg <= 180.:
+            raise ValueError('mjx.forward_share must be in [0, 1) and mjx.forward_half_deg in (0, 180]')
         self.speed_groups = speed_mixture(float(env_config['mjx']['max_speed']), float(env_config['mjx']['fast_share']))
         self.max_height = float(env_config['mjx']['max_height'])
         self.heights = HEIGHTS + tuple(h for h in EXTRA_HEIGHTS if h <= self.max_height)
@@ -476,6 +480,10 @@ class LandingMjxEnv:
         low, high = lows[group], highs[group]
         speed = low + (high - low) * jax.random.uniform(keys[2], (size,))
         azimuth = jax.random.uniform(keys[3], (size,), maxval=2 * jnp.pi)
+        if self.forward_share:  # extra draws on a separate key; azimuth 0 is forward, the window is symmetric (left/right balanced)
+            ahead = jax.random.uniform(jax.random.fold_in(key, 9), (size,)) < self.forward_share
+            window = jax.random.uniform(jax.random.fold_in(key, 10), (size,), minval=-1., maxval=1.) * jnp.radians(self.forward_half_deg)
+            azimuth = jnp.where(ahead, window, azimuth)
         velocity = speed[:, None] * jnp.stack([jnp.cos(azimuth), jnp.sin(azimuth)], -1)
         tilt, rate = self.sample_disturbance(jax.random.fold_in(key, 7), size, scale)
         pose = self.sample_release_pose(jax.random.fold_in(key, 8), size, pose_scale)
